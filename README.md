@@ -90,7 +90,7 @@ One composite action per requirement, under [`.github/actions`](.github/actions)
 | `fork-003-req-001` | FORK-003.REQ-001 | `v<VERSION>+patch.baseline` exists and points strictly before the release tag on the same history; an evidence file naming another baseline passes with a `CP-NOTE-002` row |
 | `src-002-req-001` | SRC-002.REQ-001 | every fix in `.osera/patch-evidence.yaml` links an upstream commit, pull request, advisory or release note; a fix naming no CVE passes with a `CP-NOTE-003` row |
 | `src-002-req-002` | SRC-002.REQ-002 (SHOULD, advisory) | commits naming an upstream commit carry a `Co-authored-by` trailer, not applicable when none does; a fail is advisory and never blocks |
-| `src-003-req-001` | SRC-003.REQ-001 | new source or test files since the baseline carry the header of the nearest same type file (years, whitespace and asterisks ignored), not applicable when no convention exists |
+| `src-003-req-001` | SRC-003.REQ-001 | new source or test files match a baseline licence or copyright header from a file of the same type and kind in the nearest neighbour's directory (years, whitespace and asterisks ignored); not applicable when no local convention exists |
 | `rel-001-req-001` | REL-001.REQ-001 | test provenance recorded in the evidence file: the tested commit, command, runtime, report name, passing result. The release tag may sit after the tested commit only if the commits in between touch nothing but the evidence file and the caller workflow |
 | `write-result` | | `result.json` |
 
