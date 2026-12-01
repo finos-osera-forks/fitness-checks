@@ -12,13 +12,9 @@ runs:
         source "$GITHUB_ACTION_PATH/../../../lib/record.sh"
         check_is SRC-003 0.1.0 SRC-003.REQ-001 SRC-003.CHECK-001
         PLUMBING='^(\.osera/|\.github/workflows/osera-fitness\.ya?ml$)'
-        expect "each new source or test file has the licence header of the nearest existing file of its type in its module"
+        expect "each new source or test file matches a local licence or copyright header for its type and kind at $BASE"
 
-        # the leading comment of a file at a revision, in the four styles a licence header takes (Francesco, 19 Oct
-        # 2026): a /* */ block, an XML <!-- --> block, lines starting with //, lines starting with #. Blank lines, an
-        # <?xml ?> declaration and a #! line before it are skipped. Years replaced by YEAR, whitespace, asterisks and
-        # the comment marks removed; empty when the file does not start with a comment. awk reads the whole stream, so
-        # git never gets a broken pipe
+        # Consume the full git stream under pipefail, but inspect only the leading comment.
         header() {
           git show "$1:$2" \
             | awk 'BEGIN {style=""; done=0}
@@ -35,8 +31,12 @@ runs:
                    style == "slash" && /^[[:space:]]*\/\// {print; next}
                    style == "hash" && /^[[:space:]]*#/ {print; next}
                    {done=1}' \
+            | awk '{comment = comment $0 "\n"; line = tolower($0)
+                    if (line ~ /^[[:space:]\/*#<!-]*(copyright([[:space:]:]|$)|©|\(c\)[[:space:]]*[0-9])/ ||
+                        line ~ /spdx-(license-identifier|filecopyrighttext):|licen[cs]ed under|apache licen[cs]e|mit licen[cs]e|general public licen[cs]e|permission is hereby granted|redistribution and use|all rights reserved/) notice=1}
+                   END {if (notice) printf "%s", comment}' \
             | sed -E 's/^[[:space:]]*(\/\/|#)//; s/<!--|-->//g' \
-            | sed -E 's/(19|20)[0-9]{2}([[:space:]]*[-,][[:space:]]*(19|20)[0-9]{2})*/YEAR/g' \
+            | sed -E 's/(19|20)[0-9]{2}([[:space:]]*[-,][[:space:]]*(19|20)[0-9]{2})*([[:space:]]*-[[:space:]]*present)?/YEAR/g' \
             | tr -d " \t\r\n*"
         }
 
@@ -52,9 +52,10 @@ runs:
           esac
         }
 
-        # the nearest file of the same extension and kind that already existed at the baseline, walking up the directories
-        nearest() {
-          local P="$1" D F
+        # Prefer direct neighbours; the first eligible subtree is the fallback.
+        nearest_dir() {
+          local P="$1" D F FIRST="" KIND
+          KIND="$(kind "$P")"
           D="$(dirname "$P")"
           while [ "$D" != "." ] && [ "$D" != "/" ]; do
             while IFS= read -r F; do
@@ -64,12 +65,19 @@ runs:
               if [ "${F##*.}" != "${P##*.}" ]; then
                 continue
               fi
-              if [ "$(kind "$F")" != "$(kind "$P")" ]; then
+              if [ "$(kind "$F")" != "$KIND" ]; then
                 continue
               fi
-              echo "$F"
-              return
+              if [ "${F%/*}" = "$D" ]; then
+                echo "$D"
+                return
+              fi
+              FIRST="${FIRST:-${F%/*}}"
             done < <(git ls-tree -r --name-only "$BASE" -- "$D")
+            if [ -n "$FIRST" ]; then
+              echo "$FIRST"
+              return
+            fi
             D="$(dirname "$D")"
           done
         }
@@ -87,9 +95,7 @@ runs:
           exit 0
         fi
 
-        # 3. each new file against the header of its nearest existing neighbour: the ones with the header, the ones
-        #    without it, and the ones with no neighbour or a neighbour without a header to compare with; the
-        #    comparisons go to the evidence
+        # 3. compare against the baseline headers in the nearest neighbour's directory
         WITH=""
         WITHOUT=""
         UNCOMPARED=""
@@ -97,24 +103,34 @@ runs:
           if [ -z "$P" ]; then
             continue
           fi
-          N="$(nearest "$P")"
-          if [ -z "$N" ]; then
+          DIR="$(nearest_dir "$P")"
+          if [ -z "$DIR" ]; then
             UNCOMPARED+=$'\n'"$P"
             given "nearest file of the same type and kind as $P at $BASE" "none"
             continue
           fi
-          REF="$(header "$BASE" "$N")"
-          if [ -z "$REF" ]; then
+          NEW="$(header "$OSERA_TAG" "$P")"
+          FIRST=""
+          MATCH=""
+          while IFS= read -r N; do
+            [[ "${N%/*}" = "$DIR" && "${N##*.}" = "${P##*.}" ]] || continue
+            REF="$(header "$BASE" "$N")"
+            [ -n "$REF" ] || continue
+            FIRST="${FIRST:-$N}"
+            if [ "$NEW" = "$REF" ]; then
+              MATCH="$N"
+              break
+            fi
+          done < <(git ls-tree -r --name-only "$BASE" -- "$DIR")
+          if [ -z "$FIRST" ]; then
             UNCOMPARED+=$'\n'"$P"
-            given "header of $N at $BASE, the nearest file to $P" "none"
-            continue
-          fi
-          if [ "$(header "$OSERA_TAG" "$P")" = "$REF" ]; then
+            given "local convention for $P in $DIR at $BASE" "no same-type file has a leading licence or copyright notice"
+          elif [ -n "$MATCH" ]; then
             WITH+=$'\n'"$P"
-            given "header of $P at $OSERA_TAG against $N at $BASE" "same"
+            given "header of $P at $OSERA_TAG against $MATCH at $BASE" "same"
           else
             WITHOUT+=$'\n'"$P"
-            given "header of $P at $OSERA_TAG against $N at $BASE" "different"
+            given "header of $P at $OSERA_TAG against $FIRST and local variants at $BASE" "different"
           fi
         done <<<"$ADDED"
 
