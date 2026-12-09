@@ -12,10 +12,10 @@ runs:
         source "$GITHUB_ACTION_PATH/../../../lib/record.sh"
         check_is SRC-003 0.1.0 SRC-003.REQ-001 SRC-003.CHECK-001
         PLUMBING='^(\.osera/|\.github/workflows/osera-fitness\.ya?ml$)'
-        expect "each new source or test file matches a local licence or copyright header for its type and kind at $BASE"
+        expect "each new source or test file has the licence or copyright header of a file of its type and kind in the nearest directory at $BASE; not applicable: no such file with a header, or a new file without a leading comment where half or more of those files have no header"
 
         # Consume the full git stream under pipefail, but inspect only the leading comment.
-        header() {
+        leading() {
           git show "$1:$2" \
             | awk 'BEGIN {style=""; done=0}
                    done == 1 {next}
@@ -30,17 +30,38 @@ runs:
                    style == "xml" {print; if ($0 ~ /-->/) done=1; next}
                    style == "slash" && /^[[:space:]]*\/\// {print; next}
                    style == "hash" && /^[[:space:]]*#/ {print; next}
-                   {done=1}' \
+                   {done=1}'
+        }
+
+        # the leading comment when it is a licence or copyright notice, normalised; empty otherwise. The copyright forms are
+        # read line by line; the licence words are read on the whole comment, so a name split over two lines is found
+        # (Mozilla Public / License)
+        header() {
+          leading "$1" "$2" \
             | awk '{comment = comment $0 "\n"; line = tolower($0)
-                    if (line ~ /^[[:space:]\/*#<!-]*(copyright([[:space:]:]|$)|©|\(c\)[[:space:]]*[0-9])/ ||
-                        line ~ /spdx-(license-identifier|filecopyrighttext):|licen[cs]ed under|apache licen[cs]e|mit licen[cs]e|general public licen[cs]e|permission is hereby granted|redistribution and use|all rights reserved/) notice=1}
-                   END {if (notice) printf "%s", comment}' \
-            | sed -E 's/^[[:space:]]*(\/\/|#)//; s/<!--|-->//g' \
+                    if (line ~ /^[[:space:]\/*#<!-]*(copyright([[:space:]:(]|$)|©|\(c\)[[:space:]]*[0-9])/) notice=1}
+                   END {text = tolower(comment); gsub(/[[:space:]*\/#]+/, " ", text)
+                        if (text ~ /spdx-[a-z-]+:|licen[cs]ed|@licen[cs]e|public licen[cs]e|apache licen[cs]e|(^|[^a-z])mit licen[cs]e|permission is hereby granted|redistribution and use|all rights reserved/) notice=1
+                        if (notice) printf "%s", comment}' \
+            | sed -E 's/^[[:space:]]*(\/\/|#)//; s/<!--|-->//g; s/\$Id(: [^ $]+ [0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}Z? [^ $]+ )?\$//g' \
             | sed -E 's/(19|20)[0-9]{2}([[:space:]]*[-,][[:space:]]*(19|20)[0-9]{2})*([[:space:]]*-[[:space:]]*present)?/YEAR/g' \
             | tr -d " \t\r\n*"
         }
 
         # the kind of a file: test or main
+        # what a row shows of the leading comment of a file: its first 160 characters on one line, or that there is none
+        shown() {
+          local text
+          text="$(leading "$1" "$2" | tr -s ' \t\r\n' ' ' | cut -c1-160)"
+          if [ -z "$text" ]; then
+            printf 'no leading comment'
+          elif [ -z "$(header "$1" "$2")" ]; then
+            printf 'a leading comment without licence or copyright words: %s' "$text"
+          else
+            printf '%s' "$text"
+          fi
+        }
+
         kind() {
           case "$1" in
             */test/*)
@@ -99,6 +120,7 @@ runs:
         WITH=""
         WITHOUT=""
         UNCOMPARED=""
+        BARE_AS_NEIGHBOURS=""
         while IFS= read -r P; do
           if [ -z "$P" ]; then
             continue
@@ -112,11 +134,23 @@ runs:
           NEW="$(header "$OSERA_TAG" "$P")"
           FIRST=""
           MATCH=""
+          SEEN=0
+          BARE=0
+          VARIANTS=""
+          N_VARIANTS=0
           while IFS= read -r N; do
             [[ "${N%/*}" = "$DIR" && "${N##*.}" = "${P##*.}" ]] || continue
             REF="$(header "$BASE" "$N")"
-            [ -n "$REF" ] || continue
+            SEEN=$((SEEN + 1))
+            if [ -z "$REF" ]; then
+              BARE=$((BARE + 1))
+              continue
+            fi
             FIRST="${FIRST:-$N}"
+            if ! grep -qxF -- "$REF" <<<"$VARIANTS"; then
+              VARIANTS+=$'\n'"$REF"
+              N_VARIANTS=$((N_VARIANTS + 1))
+            fi
             if [ "$NEW" = "$REF" ]; then
               MATCH="$N"
               break
@@ -128,9 +162,18 @@ runs:
           elif [ -n "$MATCH" ]; then
             WITH+=$'\n'"$P"
             given "header of $P at $OSERA_TAG against $MATCH at $BASE" "same"
+          elif [ -z "$NEW" ] && [ "$((BARE * 2))" -ge "$SEEN" ] && [ -z "$(leading "$OSERA_TAG" "$P")" ]; then
+            # the new file has no leading comment at all, as half or more of the files of its type in that directory: no header
+            # prevails there. A new file with a comment the check does not read as a licence is never excused here
+            BARE_AS_NEIGHBOURS+=$'\n'"$P"
+            given "files of the type of $P in $DIR at $BASE" "$SEEN; without a header: $BARE; with a header: $((SEEN - BARE)), the first $FIRST"
+            given "header of $P at $OSERA_TAG" "no leading comment"
           else
             WITHOUT+=$'\n'"$P"
             given "header of $P at $OSERA_TAG against $FIRST and local variants at $BASE" "different"
+            given "header of $P at $OSERA_TAG" "$(shown "$OSERA_TAG" "$P")"
+            given "header of $FIRST at $BASE" "$(shown "$BASE" "$FIRST")"
+            given "files of the type of $P in $DIR at $BASE" "$SEEN; with a header: $((SEEN - BARE)); different headers: $N_VARIANTS; without a header: $BARE"
           fi
         done <<<"$ADDED"
 
@@ -139,6 +182,9 @@ runs:
         ROW="new files: $N_ADDED; with the header: $(counted "$WITH"); without the header: $(counted "$WITHOUT")"
         if [ -n "$UNCOMPARED" ]; then
           ROW="$ROW; no header to compare with: $(counted "$UNCOMPARED")"
+        fi
+        if [ -n "$BARE_AS_NEIGHBOURS" ]; then
+          ROW="$ROW; no leading comment, as half or more of the files of its type in its directory: $(counted "$BARE_AS_NEIGHBOURS")"
         fi
         if [ -z "$WITH" ] && [ -z "$WITHOUT" ]; then
           record "not applicable" "$ROW"
